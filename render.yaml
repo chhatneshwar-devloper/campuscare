@@ -17,7 +17,5 @@ services:
         generateValue: true
       - key: MONGODB_URI
         sync: false
-      - key: CLIENT_URL
-        sync: false
       - key: GEMINI_API_KEY
         sync: false
