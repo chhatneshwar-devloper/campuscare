@@ -16,6 +16,37 @@ function getClient() {
   return genAI;
 }
 
+async function callGeminiText(promptText) {
+  const client = getClient();
+  if (!client) return null;
+
+  try {
+    const model = client.getGenerativeModel({ model: env.geminiModel });
+    const result = await model.generateContent(promptText);
+    return result.response.text();
+  } catch (sdkErr) {
+    // Fallback to direct v1beta REST call (supports newer AQ.* keys and custom headers)
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(env.geminiModel)}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': env.geminiApiKey,
+        },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: promptText }] }],
+        }),
+      }
+    );
+    if (!res.ok) {
+      throw new Error(`Gemini REST ${res.status}: ${sdkErr.message}`);
+    }
+    const json = await res.json();
+    return json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  }
+}
+
 /**
  * Strips common PII patterns (emails, phone numbers, roll numbers) before sending text to external AI.
  */
@@ -106,7 +137,6 @@ export async function runComplaintAssistant({ prompt, language = 'en', consent =
   }
 
   try {
-    const model = client.getGenerativeModel({ model: env.geminiModel });
     const systemInstruction = `You are CampusCare AI Complaint Assistant for a college campus system.
 Categories allowed (pick exact string): ${COMPLAINT_CATEGORIES.join(', ')}.
 Priorities allowed: ${PRIORITIES.join(', ')}.
@@ -116,10 +146,9 @@ Rules:
 3. Reply in JSON only with keys: suggestedTitle, improvedDescription, suggestedCategory, suggestedDepartment, suggestedPriority, guidance.
 4. Respond in ${language === 'hi' ? 'Hindi (Devanagari or clear bilingual Hindi)' : 'English'}.`;
 
-    const result = await model.generateContent(
+    const raw = await callGeminiText(
       `${systemInstruction}\n\nStudent input (PII redacted):\n${sanitizedPrompt}`
     );
-    const raw = result.response.text();
     const jsonMatch = raw.match(/\{[\s\S]*\}/);
     if (jsonMatch) {
       const parsed = JSON.parse(jsonMatch[0]);
@@ -168,11 +197,10 @@ export async function categorizeComplaintAI({ text }) {
     return { isLiveAI: false, ...heuristicCategorize(clean) };
   }
   try {
-    const model = client.getGenerativeModel({ model: env.geminiModel });
-    const result = await model.generateContent(
+    const rawText = await callGeminiText(
       `Categorize this campus complaint into one of [${COMPLAINT_CATEGORIES.join(', ')}] and priority [${PRIORITIES.join(', ')}]. Return JSON {"category": "...", "priority": "..."}.\n\nText: ${clean}`
     );
-    const match = result.response.text().match(/\{[\s\S]*\}/);
+    const match = rawText.match(/\{[\s\S]*\}/);
     if (match) {
       const parsed = JSON.parse(match[0]);
       const category = COMPLAINT_CATEGORIES.includes(parsed.category)
@@ -203,13 +231,12 @@ export async function summarizeComplaintAI({ title, description, category, build
     };
   }
   try {
-    const model = client.getGenerativeModel({ model: env.geminiModel });
-    const result = await model.generateContent(
+    const summaryText = await callGeminiText(
       `Summarize this campus complaint in 2 concise sentences for department maintenance/admin staff without adding unverified facts:\n\n${cleanText}`
     );
     return {
       isLiveAI: true,
-      summary: result.response.text().trim(),
+      summary: summaryText.trim(),
     };
   } catch (err) {
     console.warn('[AI] Summarize fallback:', err.message);
